@@ -1,28 +1,38 @@
-# RK3588 轨道巡检监控系统 · 公开演示
+# RK3588 轨道巡检 · SocketCAN 监控
 
-面向轨道设备巡检，展示嵌入式 Linux 应用如何组织通信、设备状态和本地监控。这里的 C 程序使用模拟 CAN 消息，在普通电脑上验证通信状态机。CAN ID、报文格式及时间参数均为演示约定。
+可在采用 Linux SocketCAN 的 RK3588 板卡或 Linux 主机运行。程序被动监听标准帧，输出 JSON Lines，便于接入日志平台或本地监控界面。
 
-## 项目架构
+- **协议接收**　按可配置的三个标准 CAN ID 在内核中过滤心跳、命令和应答。
+- **状态跟踪**　使用单调时钟和命令序号，识别设备离线、确认超时和迟到应答。
+- **工程结构**　状态机和 Linux SocketCAN 接收分离，状态机可在 Windows 或 Linux 上测试。
 
-| 层 | 简历项目中的技术 | 本仓库的可验证范围 |
-| --- | --- | --- |
-| 板级平台 | RK3588、U-Boot、Linux、设备树、根文件系统 | 提供模块边界，演示可在主机编译 |
-| 设备采集 | I²C/GPIO，MPU6050、AP3216C、DHT11、按键、蜂鸣器 | 程序接收模拟心跳和状态 |
-| CAN 通信 | SocketCAN、pthread、mutex、poll | 模拟心跳、带序号的命令确认、超时和恢复 |
-| 本地监控 | LVGL、framebuffer、状态与告警 | 终端输出场景验证结果 |
-
-现场集成时，接收线程负责读 CAN 报文并解码，控制层消费解码后的事件，显示层读取同一份状态快照。通信超时、确认超时和在线状态分别记录，旧确认不会改变当前命令状态。
-
-## 构建和运行
-
-需要 C11 编译器和 CMake 3.16+。
+## 构建
 
     cmake -S . -B build
     cmake --build build
     ctest --test-dir build -C Debug --output-on-failure
 
-验证离线禁发、错误序号忽略、正确应答、应答超时、心跳丢失及重新上线。状态机与测试入口位于 src/main.c。
+Linux 构建额外生成 rail-monitor。接入已配置的 can0 时执行：
 
-这是根据简历描述重新实现的主机端演示。实机驱动、原始工程、现场配置和真实运行数据需从相应工程另行取得。
+    ./build/rail-monitor can0 180 181 182
 
-Windows 使用 MinGW Makefiles 生成器时，建议将仓库放在仅含 ASCII 字符的路径下。
+参数依次为接口名、心跳 ID、命令 ID、ACK ID，CAN ID 使用十六进制标准帧。将这些值替换为现场协议定义。命令和 ACK 数据区的前四字节为小端序号，心跳有效期 300 ms，ACK 窗口 100 ms。该协议约定由 src/socketcan_main.c 和 include/monitor.h 定义，可按实际报文调整。监控器一次跟踪一条待确认命令。
+
+## 用 vcan 展示
+
+需要 Linux 的 vcan 内核支持、iproute2 和 can-utils。创建虚拟总线后，一个终端启动监控：
+
+    sudo modprobe vcan
+    sudo ip link add dev vcan0 type vcan
+    sudo ip link set vcan0 up
+    ./build/rail-monitor vcan0 180 181 182
+
+在另一终端发送一组帧，三条命令在同一行执行：
+
+    cansend vcan0 180#01; cansend vcan0 181#2A000000; cansend vcan0 182#2A000000
+
+可见 online、command、ack 事件，序号为 42。停止发送心跳后可看到 timeout 与 online=false。
+
+## 集成范围
+
+本仓库公开了可部署的只读监控与协议状态机。板级 BSP、企业协议、LVGL 页面、设备驱动和现场配置使用各自工程中的实现。程序无 CAN 发帧路径。Windows 上采用 MinGW Makefiles 时，建议把项目置于只含 ASCII 字符的目录。
